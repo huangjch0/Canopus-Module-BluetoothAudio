@@ -46,8 +46,6 @@ PY
 
 TRIPLE=$RUST_TARGET_TRIPLE
 CC=${CC:-clang}
-KEY=${MODULE_INSTALL_KEY:-"$CANOPUS/.canopus-local/module-installer-ed25519.pem"}
-TOKEN=bluetooth_audio
 FEATURES=$RUST_TARGET_FEATURE
 if [ -n "$EXTRA_FEATURES" ]; then
   FEATURES="$FEATURES,$EXTRA_FEATURES"
@@ -88,46 +86,29 @@ fi
   --target "$TARGET_ID" --targets-dir "$CANOPUS/targets"
 "$ROOT/scripts/verify-device.sh" "$OUT/bluetooth-audio.elf" "$MODULE_MAX_SIZE"
 
-echo "[payload 3/3] sign and validate CMI1 receipt for $TARGET_ID"
-[ -f "$KEY" ] || {
-  echo "error: module installer key not found: $KEY" >&2
-  exit 1
-}
-python3 "$CANOPUS/scripts/build-module-installer-receipt.py" \
-  --module "$OUT/bluetooth-audio.elf" \
-  --module-id "$TOKEN" \
-  --version 1 \
-  --lifecycle "$LIFECYCLE" \
-  --target-id "$TARGET_ID" \
-  --firmware-sha256 "$TARGET_FIRMWARE_SHA256" \
-  --private-key "$KEY" \
-  --output "$OUT/receipt.bin"
-python3 - "$OUT" "$LIFECYCLE" "$TARGET_ID" "$TARGET_FIRMWARE_SHA256" <<'PY'
-import hashlib, pathlib, struct, sys
+echo "[payload 3/3] write and validate CMI2 receipt for $TARGET_ID"
+# CMI2 receipts are unsigned: a 176-byte header carrying the module id,
+# target id, firmware SHA-256 and module SHA-256 (see Canopus
+# manager/package/canopus_installer_bundle.h). The version field is the
+# module version_code from Canopus.toml.
+python3 - "$OUT" "$LIFECYCLE" "$TARGET_ID" "$TARGET_FIRMWARE_SHA256" "$ROOT/Canopus.toml" <<'PY'
+import hashlib, pathlib, struct, sys, tomllib
 out = pathlib.Path(sys.argv[1])
-expected_lifecycle = int(sys.argv[2])
-expected_target = sys.argv[3]
-expected_firmware = sys.argv[4]
+lifecycle = int(sys.argv[2])
+target_id = sys.argv[3]
+firmware = bytes.fromhex(sys.argv[4])
+version_code = tomllib.loads(pathlib.Path(sys.argv[5]).read_text())["module"]["version_code"]
 module = (out / "bluetooth-audio.elf").read_bytes()
-receipt = (out / "receipt.bin").read_bytes()
 assert module[:4] == b"\x7fELF" and 512 <= len(module) <= 262144
-assert len(receipt) == 256 and receipt[:4] == b"CMI1"
-magic, version, header, _flags, lifecycle, module_version, artifact_size, _reserved = struct.unpack(
-    "<8I", receipt[:32]
-)
-assert magic == 0x31494D43 and version == 1 and header == 256
-assert lifecycle == expected_lifecycle and module_version == 1
-assert artifact_size == len(module), (artifact_size, len(module))
-module_id = receipt[32:64].split(b"\0", 1)[0]
-target_id = receipt[64:112].split(b"\0", 1)[0].decode("ascii")
-firmware = receipt[112:144].hex()
 module_sha = hashlib.sha256(module).digest()
-assert module_id == b"bluetooth_audio", module_id
-assert target_id == expected_target, (target_id, expected_target)
-assert firmware == expected_firmware, (firmware, expected_firmware)
-assert receipt[144:176] == module_sha, (receipt[144:176].hex(), module_sha.hex())
+receipt = struct.pack("<8I", 0x32494D43, 2, 176, 0, lifecycle, version_code, len(module), 0)
+receipt += b"bluetooth_audio".ljust(32, b"\0")
+receipt += target_id.encode("ascii").ljust(48, b"\0")
+receipt += firmware + module_sha
+assert len(receipt) == 176
+(out / "receipt.bin").write_bytes(receipt)
 print(
     f"payload OK: target={target_id} module={len(module)}B receipt={len(receipt)}B "
-    f"sha256={module_sha.hex()}"
+    f"version_code={version_code} sha256={module_sha.hex()}"
 )
 PY

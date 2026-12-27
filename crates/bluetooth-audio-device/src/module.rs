@@ -87,6 +87,7 @@ pub extern "C" fn canopus_mod_activate(_ctx: *const ContextV1) -> i32 {
     if rc == 0 {
         #[cfg(feature = "device")]
         crate::target::qjs_bridge::register(ctx);
+        crate::target::transfer::register(ctx);
         ACTIVE.store(true, Ordering::Release);
         0
     } else {
@@ -164,8 +165,8 @@ pub static canopus_module_descriptor: ModuleDescriptorV1 = ModuleDescriptorV1 {
         | FLAG_REQUIRES_UI_DISPATCHER
         | FLAG_APP_UNREGISTER_REBOOT_REQUIRED,
     module_id: pack(b"bluetooth_audio"),
-    module_version: pack(b"0.1.0"),
-    build_id: pack(b"bluetooth-audio-0.1.0"),
+    module_version: pack(b"0.2.0"),
+    build_id: pack(b"bluetooth-audio-0.2.0"),
     target_id: pack(MODULE_TARGET_ID),
     prepare: Some(canopus_mod_prepare),
     activate: Some(canopus_mod_activate),

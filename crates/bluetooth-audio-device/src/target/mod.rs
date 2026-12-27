@@ -50,6 +50,7 @@ pub mod peer_store;
 pub mod qjs_bridge;
 pub mod runtime;
 pub mod sbc_encoder;
+pub mod transfer;
 pub mod transport;
 pub mod ui_backend;
 pub mod volume_store;

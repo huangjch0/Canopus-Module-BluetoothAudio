@@ -204,6 +204,8 @@ fn dispatch(op: &str, arg: &str, buf: &mut [u8]) -> usize {
                     }
                 }
             }
+            // Snapshot-only: the transfer object is embedded below.
+            "getState" | "transferState" => Ok(()),
             _ => Ok(()),
         };
         if result.is_err() && error.is_empty() {
@@ -306,7 +308,18 @@ fn snapshot_json(error: &str, buf: &mut [u8]) -> usize {
         } else {
             error
         });
-        w.s("\"}");
+        w.s("\",\"transfer\":{\"receiving\":");
+        let transfer = super::transfer::snapshot();
+        w.s(if transfer.receiving { "true" } else { "false" });
+        w.s(",\"id\":\"");
+        w.esc(transfer.id.as_str());
+        w.s("\",\"received\":");
+        w.num(transfer.received as i32);
+        w.s(",\"size\":");
+        w.num(transfer.size as i32);
+        w.s(",\"done\":");
+        w.s(if transfer.done { "true" } else { "false" });
+        w.s("}}");
     });
     w.len
 }

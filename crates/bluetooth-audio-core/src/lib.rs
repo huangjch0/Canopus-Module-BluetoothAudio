@@ -14,6 +14,7 @@ pub mod model;
 pub mod mp3;
 pub mod peer;
 mod sbc_tone_frames;
+pub mod transfer;
 pub mod ui;
 
 pub use address::{Address, AddressText};
