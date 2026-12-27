@@ -568,6 +568,9 @@ impl<'a> JsonWriter<'a> {
         }
         self.raw(core::str::from_utf8(&tmp[i..]).unwrap_or(""));
     }
+    pub fn len_so_far(&self) -> usize {
+        self.len
+    }
     pub fn finish(self) -> Option<usize> {
         if self.overflow { None } else { Some(self.len) }
     }

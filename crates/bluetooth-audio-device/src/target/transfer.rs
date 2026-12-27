@@ -18,8 +18,8 @@ use core::ffi::{c_char, c_void};
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 
 use canopus_abi::{
-    CONNECT_BINARY, CanopusContext, CanopusFsObj, CanopusFsStat, ContextV1, FS_CREATE, FS_RDWR,
-    FS_SEEK_SET, WAKELOCK_SCREEN,
+    CONNECT_BINARY, CanopusContext, CanopusFsDirent, CanopusFsObj, CanopusFsStat, ContextV1,
+    FS_CREATE, FS_RDWR, FS_SEEK_SET, SVC_FS, WAKELOCK_SCREEN, services_has,
 };
 use canopus_bluetooth_audio_core::transfer::{
     self, BeginMeta, Crc32, FRAME_ABORT, FRAME_BEGIN, FRAME_DATA, FRAME_END, FRAME_QUERY, Receiver,
@@ -37,7 +37,7 @@ const CANDIDATE_DIRS: [&str; 3] = [
 
 const PATH_CAP: usize = 192;
 const IMPORT_CAP: usize = 32 * 1024;
-const SEND_CAP: usize = 480; // CANOPUS_CONNECT_DATA_MAX
+pub(crate) const SEND_CAP: usize = 480; // CANOPUS_CONNECT_DATA_MAX
 
 static CONTEXT: AtomicPtr<ContextV1> = AtomicPtr::new(core::ptr::null_mut());
 static LOCK: AtomicBool = AtomicBool::new(false);
@@ -145,11 +145,11 @@ impl Drop for Guard {
     }
 }
 
-fn ctx() -> *const CanopusContext {
+pub(crate) fn ctx() -> *const CanopusContext {
     CONTEXT.load(Ordering::Acquire).cast::<CanopusContext>()
 }
 
-fn now_ms() -> u32 {
+pub(crate) fn now_ms() -> u32 {
     super::audio_stream::monotonic_ms().unwrap_or(0)
 }
 
@@ -173,7 +173,7 @@ fn path_buf(path: &str) -> Option<[u8; PATH_CAP]> {
     Some(buf)
 }
 
-fn fs_stat_size(path: &str) -> Option<u32> {
+pub(crate) fn fs_stat_size(path: &str) -> Option<u32> {
     let fs = fs()?;
     let buf = path_buf(path)?;
     let mut stat = CanopusFsStat {
@@ -186,7 +186,7 @@ fn fs_stat_size(path: &str) -> Option<u32> {
     if rc < 0 { None } else { Some(stat.size) }
 }
 
-fn fs_mkdir(path: &str) -> bool {
+pub(crate) fn fs_mkdir(path: &str) -> bool {
     let Some(fs) = fs() else { return false };
     let Some(buf) = path_buf(path) else {
         return false;
@@ -207,14 +207,14 @@ fn ensure_dir_chain(dir: &str) {
     }
 }
 
-fn fs_open(path: &str, flags: u32) -> Option<i32> {
+pub(crate) fn fs_open(path: &str, flags: u32) -> Option<i32> {
     let fs = fs()?;
     let buf = path_buf(path)?;
     let fd = unsafe { ((*fs).open)(ctx().cast(), buf.as_ptr().cast::<c_char>(), flags) };
     if fd < 0 { None } else { Some(fd) }
 }
 
-fn fs_close(fd: i32) {
+pub(crate) fn fs_close(fd: i32) {
     if fd < 0 {
         return;
     }
@@ -223,14 +223,14 @@ fn fs_close(fd: i32) {
     }
 }
 
-fn fs_sync(fd: i32) -> bool {
+pub(crate) fn fs_sync(fd: i32) -> bool {
     match fs() {
         Some(fs) => unsafe { ((*fs).sync)(ctx().cast(), fd) >= 0 },
         None => false,
     }
 }
 
-fn fs_seek(fd: i32, offset: u32) -> bool {
+pub(crate) fn fs_seek(fd: i32, offset: u32) -> bool {
     match fs() {
         Some(fs) => {
             let rc = unsafe { ((*fs).seek)(ctx().cast(), fd, i64::from(offset), FS_SEEK_SET) };
@@ -240,7 +240,7 @@ fn fs_seek(fd: i32, offset: u32) -> bool {
     }
 }
 
-fn fs_write_all_fd(fd: i32, data: &[u8]) -> bool {
+pub(crate) fn fs_write_all_fd(fd: i32, data: &[u8]) -> bool {
     let Some(fs) = fs() else { return false };
     let mut written = 0;
     while written < data.len() {
@@ -260,7 +260,7 @@ fn fs_write_all_fd(fd: i32, data: &[u8]) -> bool {
     true
 }
 
-fn fs_read_fd(fd: i32, buf: &mut [u8]) -> Option<usize> {
+pub(crate) fn fs_read_fd(fd: i32, buf: &mut [u8]) -> Option<usize> {
     let fs = fs()?;
     let rc = unsafe {
         ((*fs).read)(
@@ -274,12 +274,98 @@ fn fs_read_fd(fd: i32, buf: &mut [u8]) -> Option<usize> {
 }
 
 fn fs_remove(path: &str) {
-    if let (Some(fs), Some(buf)) = (fs(), path_buf(path)) {
-        unsafe { ((*fs).remove)(ctx().cast(), buf.as_ptr().cast::<c_char>()) };
+    let _ = fs_remove_ok(path);
+}
+
+pub(crate) fn fs_remove_ok(path: &str) -> bool {
+    match (fs(), path_buf(path)) {
+        (Some(fs), Some(buf)) => unsafe {
+            ((*fs).remove)(ctx().cast(), buf.as_ptr().cast::<c_char>()) >= 0
+        },
+        _ => false,
     }
 }
 
-fn fs_rename(old: &str, new: &str) -> bool {
+/// Full stat for the file service: (size, is_dir, mtime).
+pub(crate) fn fs_stat_full(path: &str) -> Option<(u32, bool, u32)> {
+    let fs = fs()?;
+    let buf = path_buf(path)?;
+    let mut stat = CanopusFsStat {
+        size: 0,
+        is_dir: 0,
+        _pad: [0; 3],
+        mtime: 0,
+    };
+    let rc = unsafe { ((*fs).stat)(ctx().cast(), buf.as_ptr().cast::<c_char>(), &mut stat) };
+    if rc < 0 {
+        None
+    } else {
+        Some((stat.size, stat.is_dir != 0, stat.mtime))
+    }
+}
+
+/// Raw mkdir (no exists-tolerance) for the file service.
+pub(crate) fn fs_mkdir_raw(path: &str) -> bool {
+    match (fs(), path_buf(path)) {
+        (Some(fs), Some(buf)) => unsafe {
+            ((*fs).mkdir)(ctx().cast(), buf.as_ptr().cast::<c_char>()) >= 0
+        },
+        _ => false,
+    }
+}
+
+/// rmdir is FS service version 2; check before touching the appended
+/// member. Returns the raw rc, or -38 when unsupported.
+pub(crate) fn fs_rmdir(path: &str) -> i32 {
+    // SAFETY: services_has only reads the context header.
+    if !unsafe { services_has(ctx().cast::<ContextV1>(), SVC_FS, 2) } {
+        return -38;
+    }
+    match (fs(), path_buf(path)) {
+        (Some(fs), Some(buf)) => unsafe {
+            ((*fs).rmdir)(ctx().cast(), buf.as_ptr().cast::<c_char>())
+        },
+        _ => -38,
+    }
+}
+
+/// opendir/readdir walk for the file service. Entry names are capped at
+/// 64 bytes by the ABI; non-UTF-8 names are skipped (they cannot be
+/// represented in the JSON reply or addressed by a later request).
+pub(crate) fn fs_list(path: &str, visit: &mut dyn FnMut(&str, bool) -> bool) -> bool {
+    let (Some(fs), Some(buf)) = (fs(), path_buf(path)) else {
+        return false;
+    };
+    let dir = unsafe { ((*fs).opendir)(ctx().cast(), buf.as_ptr().cast::<c_char>()) };
+    if dir.is_null() {
+        return false;
+    }
+    loop {
+        let mut entry = CanopusFsDirent {
+            name: [0; 64],
+            is_dir: 0,
+            _pad: [0; 3],
+        };
+        let rc = unsafe { ((*fs).readdir)(ctx().cast(), dir, &mut entry) };
+        if rc < 0 {
+            break;
+        }
+        let end = entry
+            .name
+            .iter()
+            .position(|b| *b == 0)
+            .unwrap_or(entry.name.len());
+        if let Ok(name) = core::str::from_utf8(&entry.name[..end]) {
+            if !name.is_empty() && !visit(name, entry.is_dir != 0) {
+                break;
+            }
+        }
+    }
+    unsafe { ((*fs).closedir)(ctx().cast(), dir) };
+    true
+}
+
+pub(crate) fn fs_rename(old: &str, new: &str) -> bool {
     let (Some(fs), Some(old_buf), Some(new_buf)) = (fs(), path_buf(old), path_buf(new)) else {
         return false;
     };
@@ -392,6 +478,41 @@ fn send_frame(frame: &[u8]) {
             PENDING_LEN = n;
         }
     }
+}
+
+/// Queues one reply frame, reporting whether it actually entered the send
+/// ring. On busy the frame becomes the pending reply (retried on the next
+/// inbound frame, replacing any older pending reply) and false is
+/// returned, so the file service can stop a download burst and let the
+/// phone resume by offset.
+pub(crate) fn try_send_frame(frame: &[u8]) -> bool {
+    // SAFETY: called only under LOCK.
+    unsafe {
+        if PENDING_LEN > 0 {
+            let pending = &*core::ptr::addr_of!(PENDING);
+            match canopus_runtime::connect::send_binary(ctx(), &pending[..PENDING_LEN]) {
+                Ok(_) => PENDING_LEN = 0,
+                Err(_) => {
+                    let n = frame.len().min(SEND_CAP);
+                    let buf = &mut *core::ptr::addr_of_mut!(PENDING);
+                    buf[..n].copy_from_slice(&frame[..n]);
+                    PENDING_LEN = n;
+                    return false;
+                }
+            }
+        }
+    }
+    if canopus_runtime::connect::send_binary(ctx(), frame).is_err() {
+        // SAFETY: under LOCK.
+        unsafe {
+            let n = frame.len().min(SEND_CAP);
+            let buf = &mut *core::ptr::addr_of_mut!(PENDING);
+            buf[..n].copy_from_slice(&frame[..n]);
+            PENDING_LEN = n;
+        }
+        return false;
+    }
+    true
 }
 
 fn send_ack(receiver: &Receiver) {
@@ -877,6 +998,8 @@ unsafe extern "C" fn on_connect(
         FRAME_END => on_end(&frame[1..]),
         FRAME_ABORT => on_abort(&frame[1..]),
         FRAME_QUERY => send_state(),
+        // File service (frames 10..=19) shares this callback and lock.
+        _ if super::file_service::handle(frame) => {}
         _ => send_state(),
     }
 }

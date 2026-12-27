@@ -45,6 +45,7 @@ pub mod audio_device;
 pub mod audio_stream;
 pub mod bluetooth;
 pub mod compatibility;
+pub mod file_service;
 pub mod native_app;
 pub mod peer_store;
 pub mod qjs_bridge;

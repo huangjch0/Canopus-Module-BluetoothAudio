@@ -9,6 +9,7 @@ pub mod avrcp;
 pub mod compatibility;
 pub mod controller;
 pub mod discovery;
+pub mod filesvc;
 pub mod media;
 pub mod model;
 pub mod mp3;
